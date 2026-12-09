@@ -26,6 +26,7 @@ class MainWindow(QMainWindow):
         self.worker.frame_received.connect(self.on_frame)
         self.worker.error.connect(self.on_serial_error)
         self.pending: Command | None = None
+        self.seq = 0  # 发送序号，用于对应解析区与日志
         self.timer = QTimer(self, singleShot=True, interval=TIMEOUT_MS)
         self.timer.timeout.connect(self.on_timeout)
         self._build_ui()
@@ -71,8 +72,13 @@ class MainWindow(QMainWindow):
 
         right = QGroupBox("解析结果")
         rv = QVBoxLayout(right)
+        head = QHBoxLayout()
         self.result_lbl = QLabel("")
-        rv.addWidget(self.result_lbl)
+        head.addWidget(self.result_lbl, 1)
+        btn_clear = QPushButton("清空解析区")
+        btn_clear.clicked.connect(self.clear_result)
+        head.addWidget(btn_clear)
+        rv.addLayout(head)
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["项目", "值"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
@@ -138,13 +144,28 @@ class MainWindow(QMainWindow):
             self.log(f"发送失败: {e}", "#dc3545")
             return
         self.pending = cmd
+        self.seq += 1
         self.timer.start()
-        self.log(f"TX [{cmd.name}] {hexstr(frame)}", "#0a58ca")
+        self.log(f"TX #{self.seq} [{cmd.name}] {hexstr(frame)}", "#0a58ca")
+        # 每次发送先清空解析区，避免把上一次的结果误认为本次结果
+        self.table.setRowCount(0)
+        self.set_result(f"… [{cmd.name}] 等待应答", "#6c757d")
+
+    def set_result(self, text: str, color: str):
+        """顶部状态行带序号和时间，可与日志中的 TX #n 对应。"""
+        self.result_lbl.setText(f"#{self.seq}  {time.strftime('%H:%M:%S')}  {text}")
+        self.result_lbl.setStyleSheet(f"color: {color}")
+
+    def clear_result(self):
+        self.table.setRowCount(0)
+        self.result_lbl.setText("")
+        self.pending = None
+        self.timer.stop()
 
     def on_timeout(self):
         if self.pending:
-            self.log(f"[{self.pending.name}] 等待应答超时", "#dc3545")
-            self.result_lbl.setText("⚠ 超时无应答")
+            self.log(f"#{self.seq} [{self.pending.name}] 等待应答超时", "#dc3545")
+            self.set_result(f"[{self.pending.name}] 超时无应答", "#dc3545")
             self.pending = None
 
     def on_frame(self, f):
@@ -160,11 +181,9 @@ class MainWindow(QMainWindow):
             self.timer.stop()
         self.table.setRowCount(0)
         if not f.success:
-            self.result_lbl.setText(f"✗ [{cmd.name}] 读操作失败 (状态 0x{f.status:02X})")
-            self.result_lbl.setStyleSheet("color: #dc3545")
+            self.set_result(f"✗ [{cmd.name}] 读操作失败 (状态 0x{f.status:02X})", "#dc3545")
             return
-        self.result_lbl.setText(f"✓ [{cmd.name}] 读操作成功")
-        self.result_lbl.setStyleSheet("color: #198754")
+        self.set_result(f"✓ [{cmd.name}] 读操作成功", "#198754")
         for k, val in cmd.parse(f):
             r = self.table.rowCount()
             self.table.insertRow(r)
