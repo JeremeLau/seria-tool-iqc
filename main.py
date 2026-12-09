@@ -13,7 +13,8 @@ from commands import COMMANDS, Command
 from protocol import build_frame, hexstr
 from serial_worker import SerialWorker, available_ports
 
-TIMEOUT_MS = 1500
+TIMEOUT_MS = 200   # 设备要求 200ms 内应答，否则重发
+MAX_RETRY = 3      # 最多重发 3 次（共发送 1+3 次），仍无应答判定超时
 
 
 class MainWindow(QMainWindow):
@@ -27,6 +28,7 @@ class MainWindow(QMainWindow):
         self.worker.error.connect(self.on_serial_error)
         self.pending: Command | None = None
         self.seq = 0  # 发送序号，用于对应解析区与日志
+        self.retry = 0
         self.timer = QTimer(self, singleShot=True, interval=TIMEOUT_MS)
         self.timer.timeout.connect(self.on_timeout)
         self._build_ui()
@@ -137,19 +139,29 @@ class MainWindow(QMainWindow):
         if not self.worker.is_open:
             QMessageBox.warning(self, "提示", "请先打开串口")
             return
+        self.timer.stop()
+        self.pending = cmd
+        self.retry = 0
+        self.seq += 1
+        # 每次发送先清空解析区，避免把上一次的结果误认为本次结果
+        self.table.setRowCount(0)
+        self.set_result(f"… [{cmd.name}] 等待应答", "#6c757d")
+        self._transmit()
+
+    def _transmit(self):
+        """发送（或重发）当前待应答命令，并启动 200ms 应答计时。"""
+        cmd = self.pending
         frame = build_frame(cmd.f2, cmd.f1)
         try:
             self.worker.send(frame)
         except Exception as e:
-            self.log(f"发送失败: {e}", "#dc3545")
+            self.log(f"#{self.seq} 发送失败: {e}", "#dc3545")
+            self.set_result(f"[{cmd.name}] 发送失败: {e}", "#dc3545")
+            self.pending = None
             return
-        self.pending = cmd
-        self.seq += 1
+        tag = "" if self.retry == 0 else f" (重发 {self.retry}/{MAX_RETRY})"
+        self.log(f"TX #{self.seq}{tag} [{cmd.name}] {hexstr(frame)}", "#0a58ca")
         self.timer.start()
-        self.log(f"TX #{self.seq} [{cmd.name}] {hexstr(frame)}", "#0a58ca")
-        # 每次发送先清空解析区，避免把上一次的结果误认为本次结果
-        self.table.setRowCount(0)
-        self.set_result(f"… [{cmd.name}] 等待应答", "#6c757d")
 
     def set_result(self, text: str, color: str):
         """顶部状态行带序号和时间，可与日志中的 TX #n 对应。"""
@@ -163,10 +175,16 @@ class MainWindow(QMainWindow):
         self.timer.stop()
 
     def on_timeout(self):
-        if self.pending:
-            self.log(f"#{self.seq} [{self.pending.name}] 等待应答超时", "#dc3545")
-            self.set_result(f"[{self.pending.name}] 超时无应答", "#dc3545")
-            self.pending = None
+        if not self.pending:
+            return
+        if self.retry < MAX_RETRY:
+            self.retry += 1
+            self.set_result(f"… [{self.pending.name}] 重发中 ({self.retry}/{MAX_RETRY})", "#fd7e14")
+            self._transmit()
+            return
+        self.log(f"#{self.seq} [{self.pending.name}] 重发 {MAX_RETRY} 次后仍无应答，判定超时", "#dc3545")
+        self.set_result(f"[{self.pending.name}] 超时无应答（已重发 {MAX_RETRY} 次）", "#dc3545")
+        self.pending = None
 
     def on_frame(self, f):
         if not f.checksum_ok:
