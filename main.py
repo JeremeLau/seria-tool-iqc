@@ -1,10 +1,12 @@
 """入口：python main.py"""
+import hashlib
 import sys
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+    QApplication, QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QHeaderView,
+    QInputDialog, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QSplitter, QTableWidget,
     QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget,
 )
@@ -15,6 +17,8 @@ from serial_worker import SerialWorker, available_ports
 
 TIMEOUT_MS = 200   # 设备要求 200ms 内应答，否则重发
 MAX_RETRY = 2      # 最多重发 2 次（共发送 1+2 次），仍无应答判定超时
+# 详细日志密码的 SHA-256（源码里不放明文；仅防随手误开，不是真正的安全措施）
+VERBOSE_PWD_SHA256 = "ba3beffb00376481a13273966f39a56911d9fa7b644798ac0146d58d663e3c26"
 
 
 def now_str() -> str:
@@ -33,6 +37,7 @@ class MainWindow(QMainWindow):
         self.worker.error.connect(self.on_serial_error)
         self.pending: Command | None = None
         self.seq = 0  # 发送序号，用于对应解析区与日志
+        self.verbose = False  # 详细日志开关，默认关闭
         self.retry = 0
         self.timer = QTimer(self, singleShot=True, interval=TIMEOUT_MS)
         self.timer.timeout.connect(self.on_timeout)
@@ -102,12 +107,38 @@ class MainWindow(QMainWindow):
         lg.addWidget(self.log_view)
         clear = QPushButton("清空")
         clear.clicked.connect(self.log_view.clear)
-        lg.addWidget(clear, alignment=Qt.AlignRight)
+        foot = QHBoxLayout()
+        self.verbose_chk = QCheckBox("显示详细日志（需密码）")
+        self.verbose_chk.toggled.connect(self.on_verbose_toggled)
+        foot.addWidget(self.verbose_chk)
+        foot.addStretch()
+        foot.addWidget(clear)
+        lg.addLayout(foot)
         v.addWidget(logbox, 2)
 
-    def log(self, text: str, color: str = "#000000"):
+    def log(self, text: str, color: str = "#000000", brief: bool = False):
+        """brief=True: 简要日志，始终显示；否则为详细日志，仅在开启详细日志后显示。"""
+        if not brief and not self.verbose:
+            return
         self.log_view.append(
             f'<span style="color:{color}">[{now_str()}] {text}</span>')
+
+    def on_verbose_toggled(self, checked: bool):
+        """开启详细日志需输入密码；关闭无需密码。"""
+        if not checked:
+            self.verbose = False
+            self.log("已关闭详细日志", brief=True)
+            return
+        pwd, ok = QInputDialog.getText(self, "详细日志", "请输入密码：", QLineEdit.Password)
+        if ok and hashlib.sha256(pwd.encode()).hexdigest() == VERBOSE_PWD_SHA256:
+            self.verbose = True
+            self.log("已开启详细日志（仅显示开启之后的内容）", brief=True)
+            return
+        if ok:
+            QMessageBox.warning(self, "详细日志", "密码错误")
+        self.verbose_chk.blockSignals(True)
+        self.verbose_chk.setChecked(False)
+        self.verbose_chk.blockSignals(False)
 
     # ---------------- 串口 ----------------
     def refresh_ports(self):
@@ -135,7 +166,8 @@ class MainWindow(QMainWindow):
         self.status.setStyleSheet("color: green")
 
     def on_serial_error(self, msg: str):
-        self.log(f"串口错误: {msg}", "#dc3545")
+        self.log("串口错误", "#dc3545", brief=True)
+        self.log(f"串口错误详情: {msg}", "#dc3545")
         if self.worker.is_open:
             self.toggle_port()
 
@@ -160,10 +192,15 @@ class MainWindow(QMainWindow):
         try:
             self.worker.send(frame)
         except Exception as e:
-            self.log(f"#{self.seq} 发送失败: {e}", "#dc3545")
+            self.log(f"#{self.seq} [{cmd.name}] 发送失败", "#dc3545", brief=True)
+            self.log(f"#{self.seq} 发送失败详情: {e}", "#dc3545")
             self.set_result(f"[{cmd.name}] 发送失败: {e}", "#dc3545")
             self.pending = None
             return
+        if self.retry == 0:
+            self.log(f"#{self.seq} [{cmd.name}] 发送", brief=True)
+        else:
+            self.log(f"#{self.seq} [{cmd.name}] 重试 {self.retry}/{MAX_RETRY}", "#fd7e14", brief=True)
         tag = "" if self.retry == 0 else f" (重发 {self.retry}/{MAX_RETRY})"
         self.log(f"TX #{self.seq}{tag} [{cmd.name}] {hexstr(frame)}", "#0a58ca")
         self.timer.start()
@@ -187,6 +224,7 @@ class MainWindow(QMainWindow):
             self.set_result(f"… [{self.pending.name}] 重发中 ({self.retry}/{MAX_RETRY})", "#fd7e14")
             self._transmit()
             return
+        self.log(f"#{self.seq} [{self.pending.name}] 无应答（已重试 {MAX_RETRY} 次）", "#dc3545", brief=True)
         self.log(f"#{self.seq} [{self.pending.name}] 重发 {MAX_RETRY} 次后仍无应答，判定超时", "#dc3545")
         self.set_result(f"[{self.pending.name}] 超时无应答（已重发 {MAX_RETRY} 次）", "#dc3545")
         self.pending = None
@@ -202,6 +240,7 @@ class MainWindow(QMainWindow):
         if self.pending is cmd:
             self.pending = None
             self.timer.stop()
+            self.log(f"#{self.seq} [{cmd.name}] 已应答", "#198754", brief=True)
         self.table.setRowCount(0)
         if not f.success:
             self.set_result(f"✗ [{cmd.name}] 读操作失败 (状态 0x{f.status:02X})", "#dc3545")
