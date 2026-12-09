@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
