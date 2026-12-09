@@ -1,6 +1,6 @@
 """入口：python main.py"""
 import sys
-import time
+from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
@@ -14,7 +14,12 @@ from protocol import build_frame, hexstr
 from serial_worker import SerialWorker, available_ports
 
 TIMEOUT_MS = 200   # 设备要求 200ms 内应答，否则重发
-MAX_RETRY = 3      # 最多重发 3 次（共发送 1+3 次），仍无应答判定超时
+MAX_RETRY = 2      # 最多重发 3 次（共发送 1+3 次），仍无应答判定超时
+
+
+def now_str() -> str:
+    """HH:MM:SS.mmm"""
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
 
 
 class MainWindow(QMainWindow):
@@ -102,7 +107,7 @@ class MainWindow(QMainWindow):
 
     def log(self, text: str, color: str = "#000000"):
         self.log_view.append(
-            f'<span style="color:{color}">[{time.strftime("%H:%M:%S")}] {text}</span>')
+            f'<span style="color:{color}">[{now_str()}] {text}</span>')
 
     # ---------------- 串口 ----------------
     def refresh_ports(self):
@@ -165,7 +170,7 @@ class MainWindow(QMainWindow):
 
     def set_result(self, text: str, color: str):
         """顶部状态行带序号和时间，可与日志中的 TX #n 对应。"""
-        self.result_lbl.setText(f"#{self.seq}  {time.strftime('%H:%M:%S')}  {text}")
+        self.result_lbl.setText(f"#{self.seq}  {now_str()}  {text}")
         self.result_lbl.setStyleSheet(f"color: {color}")
 
     def clear_result(self):
