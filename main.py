@@ -14,7 +14,7 @@ from protocol import build_frame, hexstr
 from serial_worker import SerialWorker, available_ports
 
 TIMEOUT_MS = 200   # 设备要求 200ms 内应答，否则重发
-MAX_RETRY = 2      # 最多重发 3 次（共发送 1+3 次），仍无应答判定超时
+MAX_RETRY = 2      # 最多重发 2 次（共发送 1+2 次），仍无应答判定超时
 
 
 def now_str() -> str:
